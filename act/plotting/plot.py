@@ -68,6 +68,16 @@ class Display:
         The kwargs to pass into :func:`fig.subplots`
     **kwargs : keywords arguments
         Keyword arguments passed to :func:`plt.figure`.
+        Keyword arguments passed to :func:`plt.subplots` (through
+        :func:`add_subplots`). This includes ``sharex`` and ``sharey``,
+        and figure options such as ``figsize``.
+
+    Notes
+    -----
+    Sharing an axis (``sharex=True``) links zoom and pan between subplots.
+    It is created by matplotlib when the subplots are made, so it is lost
+    if the axes are replaced with :func:`put_display_in_subplot` or
+    :func:`assign_to_figure_axis`.
 
     """
 
