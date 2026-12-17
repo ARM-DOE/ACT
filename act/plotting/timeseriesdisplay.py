@@ -9,6 +9,7 @@ import warnings
 from copy import deepcopy
 from re import search
 from re import search as re_search
+from zoneinfo import ZoneInfo
 
 import matplotlib as mpl
 import matplotlib.dates as mdates
@@ -44,6 +45,15 @@ class TimeSeriesDisplay(Display):
         row, and the time range expands to cover the data of every plot
         added to the display (unless ``time_rng`` was passed to the first
         call to :func:`plot`). Default is False.
+    stacked : bool
+        Only used when ``sharex`` is enabled; ignored with a warning
+        otherwise. Removes the vertical space between subplots so they touch.
+        Titles on rows below the top are drawn inside the axes instead of
+        above them (see ``stacked_titles``). Default is False.
+    stacked_titles : {'inside', 'none'}
+        Only used when ``stacked`` is True. 'inside' draws the title of every
+        row except the top one as a text label in the upper-left corner of its
+        axes. 'none' omits those titles. Default is 'inside'.
 
     Examples
     --------
@@ -72,11 +82,71 @@ class TimeSeriesDisplay(Display):
 
     """
 
-    def __init__(self, ds, subplot_shape=(1,), ds_name=None, *, sharex=False, **kwargs):
+    def __init__(
+        self,
+        ds,
+        subplot_shape=(1,),
+        ds_name=None,
+        *,
+        sharex=False,
+        stacked=False,
+        stacked_titles='inside',
+        **kwargs,
+    ):
         super().__init__(ds, subplot_shape, ds_name, sharex=sharex, **kwargs)
+
         # True when the user explicitly passed time_rng to the first plot call.
-        # A user supplied range is never expanded on shared axes.
         self._time_rng_fixed = False
+
+        shared = bool(sharex) and sharex != 'none'
+        if stacked and not shared:
+            warnings.warn(
+                "'stacked' only has an effect when sharex is enabled; ignoring.",
+                RuntimeWarning,
+            )
+        self._stacked = bool(stacked) and shared
+        self._stacked_titles = stacked_titles
+        self._apply_stacking()
+
+    def _apply_stacking(self):
+        """Removes the vertical gap between subplots when stacked=True."""
+        if getattr(self, '_stacked', False) and self.fig is not None:
+            self.fig.subplots_adjust(hspace=0)
+
+    def _set_title(self, ax, title, subplot_index, explicit=False):
+        """
+        Sets the title of a subplot. On stacked displays, titles are drawn as
+        small labels inside the axes (see ``stacked_titles``) because a title
+        above the axes would overlap the panel above it.
+        """
+        if not self._stacked:
+            ax.set_title(title)
+            return
+
+        top_row = subplot_index[0] == 0
+        if top_row and self._stacked_titles != 'all_inside':
+            ax.set_title(title)
+            return
+
+        # Remove any label previously placed on this axes
+        old = getattr(ax, '_act_panel_label', None)
+        if old is not None:
+            old.remove()
+            ax._act_panel_label = None
+
+        if self._stacked_titles in ('inside', 'all_inside'):
+            ax._act_panel_label = ax.text(
+                0.01,
+                0.95,
+                title,
+                transform=ax.transAxes,
+                ha='left',
+                va='top',
+                fontsize=9,
+                fontweight='bold',
+                bbox=dict(boxstyle='round,pad=0.25', facecolor='white', edgecolor='0.6', alpha=0.8),
+                zorder=10,
+            )
 
     # ------------------------------------------------------------------
     # Helpers for shared x axes
@@ -329,6 +399,80 @@ class TimeSeriesDisplay(Display):
             if any(self.axes[idx] is sibling for sibling in siblings):
                 self.xrng[idx][0] = lo
                 self.xrng[idx][1] = hi
+
+    def add_timezone_axis(self, tz, subplot_index=None, label=None, offset=-0.22, fmt=None):
+        """
+        Adds a second time axis below the primary one, labeled in another
+        timezone. Call this after plotting, since the tick locations depend
+        on the final x limits.
+
+        Parameters
+        ----------
+        tz : str, datetime.tzinfo, or float
+            Target timezone. An IANA name such as 'America/Chicago' (handles
+            daylight saving time), a tzinfo object, or a fixed UTC offset in
+            hours such as -6.
+        subplot_index : tuple, list of tuples, or None
+            Subplot(s) to add the axis to. If None, the bottom row of the
+            display is used, which is where the tick labels are on a shared
+            x axis. For a single plot this is the plot itself.
+        label : str or None
+            Axis label. Defaults to 'Time [<tz>]'.
+        offset : float
+            Position of the new axis in axes-fraction units below the
+            primary axis (negative is down). Increase the magnitude if it
+            overlaps the 'Time [UTC]' label.
+        fmt : str or None
+            strftime format for the tick labels. Defaults to the format used
+            by the primary axis when it can be determined.
+        """
+        if self.axes is None:
+            raise RuntimeError('add_timezone_axis requires the plot to be displayed.')
+
+        if isinstance(tz, str):
+            tzinfo = ZoneInfo(tz)
+            tz_name = tz
+        elif isinstance(tz, (int, float)):
+            tzinfo = dt.timezone(dt.timedelta(hours=tz))
+            tz_name = f'UTC{tz:+g}'
+        else:
+            tzinfo = tz
+            tz_name = str(tz)
+        if label is None:
+            label = f'Time [{tz_name}]'
+
+        if subplot_index is None:
+            last = self.axes.shape[0] - 1
+            indices = [idx for idx in np.ndindex(self.axes.shape) if idx[0] == last]
+        elif isinstance(subplot_index, list):
+            indices = [tuple(i) for i in subplot_index]
+        else:
+            indices = [tuple(subplot_index)]
+
+        for idx in indices:
+            ax = self.axes[idx]
+
+            # Replace an earlier timezone axis instead of stacking copies
+            old = getattr(ax, '_act_tz_axis', None)
+            if old is not None:
+                old.remove()
+
+            # Same numeric values, different tick labels
+            secax = ax.secondary_xaxis(offset, functions=(lambda x: x, lambda x: x))
+
+            locator = mdates.AutoDateLocator(tz=tzinfo)
+            secax.xaxis.set_major_locator(locator)
+
+            primary_fmt = getattr(ax.xaxis.get_major_formatter(), 'fmt', None)
+            use_fmt = fmt or primary_fmt
+            if use_fmt:
+                formatter = mdates.DateFormatter(use_fmt, tz=tzinfo)
+            else:
+                formatter = mdates.AutoDateFormatter(locator, tz=tzinfo)
+            secax.xaxis.set_major_formatter(formatter)
+
+            secax.set_xlabel(label)
+            ax._act_tz_axis = secax
 
     def set_yrng(self, yrng, subplot_index=(0,), match_axes_ylimits=False):
         """
@@ -882,6 +1026,7 @@ class TimeSeriesDisplay(Display):
                 y_rng = (lower_limit, upper_limit)
 
         # Set Title
+        title_is_explicit = set_title is not None
         if set_title is None:
             if isinstance(self._ds[dsname].time.values[0], np.datetime64):
                 set_title = ' '.join(
@@ -899,7 +1044,9 @@ class TimeSeriesDisplay(Display):
                 else:
                     set_title = ' '.join([dsname, field])
 
-        ax.set_title(set_title)
+        self._set_title(
+            ax, set_title, subplot_index, explicit=title_is_explicit
+        )  # was ax.set_title(set_title)
 
         # Set YTitle
         if not y_axis_flag_meanings:
@@ -1270,6 +1417,7 @@ class TimeSeriesDisplay(Display):
             self.day_night_background(subplot_index=subplot_index, dsname=dsname)
 
         # Set Title
+        title_is_explicit = set_title is not None
         if set_title is None:
             set_title = ' '.join(
                 [
@@ -1279,7 +1427,9 @@ class TimeSeriesDisplay(Display):
                 ]
             )
 
-        ax.set_title(set_title)
+        self._set_title(
+            ax, set_title, subplot_index, explicit=title_is_explicit
+        )  # was ax.set_title(set_title)
 
         # Set YTitle
         if 'ytitle' in locals():
@@ -1446,10 +1596,11 @@ class TimeSeriesDisplay(Display):
             ax.set_xlim(x.min(), legend_x + 0.05 * (x.max() - x.min()))
             ax.set_ylim(-0.5, 0.5 + y_offset + 0.3)
 
-        if set_title is None:
-            if isinstance(time[0], np.datetime64):
-                set_title = f"{dsname} Wind Speed and Direction on {time[0].astype('M8[D]')}"
-        ax.set_title(set_title)
+        title_is_explicit = set_title is not None
+        if set_title is None and isinstance(time[0], np.datetime64):
+            set_title = f"{dsname} Wind Speed and Direction on {time[0].astype('M8[D]')}"
+        if set_title is not None:
+            self._set_title(ax, set_title, subplot_index, explicit=title_is_explicit)
 
         # Set up time format
         days = x.max() - x.min()
@@ -1578,6 +1729,7 @@ class TimeSeriesDisplay(Display):
             self.day_night_background(subplot_index=subplot_index, dsname=dsname)
 
         # Set Title
+        title_is_explicit = set_title is not None
         if set_title is None:
             set_title = ' '.join(
                 [
@@ -1587,7 +1739,9 @@ class TimeSeriesDisplay(Display):
                 ]
             )
 
-        ax.set_title(set_title)
+        self._set_title(
+            ax, set_title, subplot_index, explicit=title_is_explicit
+        )  # was ax.set_title(set_title)
 
         # Set YTitle
         if 'ytitle' in locals():
@@ -1743,6 +1897,7 @@ class TimeSeriesDisplay(Display):
             ytitle = data_field
 
         # Set Title
+        title_is_explicit = set_title is not None
         if set_title is None:
             if isinstance(self._ds[dsname].time.values[0], np.datetime64):
                 set_title = ' '.join(
@@ -1799,9 +1954,10 @@ class TimeSeriesDisplay(Display):
 
             ax.errorbar(xdata.values, data.values, yerr=yerror, **error_kw)
 
-        ax.set_title(set_title)
+        self._set_title(ax, set_title, subplot_index, explicit=title_is_explicit)
         if plot_alt_field:
             self.fig.subplots_adjust(left=0.1, right=0.8, bottom=0.15, top=0.925)
+            self._apply_stacking()
             pad = 0.02 + (0.02 * len(str(int(np.nanmax(altitude.values)))))
             # ax=ax so the colorbar attaches to this subplot, not the current axes
             cbar = self.fig.colorbar(sc, ax=ax, pad=pad, cmap=cmap)
@@ -2229,6 +2385,7 @@ class TimeSeriesDisplay(Display):
         ax.set_ylabel(ytitle)
 
         # Set Title
+        title_is_explicit = set_title is not None
         if set_title is None:
             set_title = ' '.join(
                 [
@@ -2238,7 +2395,9 @@ class TimeSeriesDisplay(Display):
                     dt_utils.numpy_to_arm_date(self._ds[dsname].time.values[0]),
                 ]
             )
-        ax.set_title(set_title)
+        self._set_title(
+            ax, set_title, subplot_index, explicit=title_is_explicit
+        )  # was ax.set_title(set_title)
         self.axes[subplot_index] = ax
         return self.axes[subplot_index]
 
@@ -2345,6 +2504,7 @@ class TimeSeriesDisplay(Display):
         ax.set_xlim(start, end + 1)
 
         # Set Title
+        title_is_explicit = set_title is not None
         if set_title is None:
             set_title = ' '.join(
                 [
@@ -2354,7 +2514,9 @@ class TimeSeriesDisplay(Display):
                     dt_utils.numpy_to_arm_date(self._ds[dsname].time.values[0]),
                 ]
             )
-        ax.set_title(set_title)
+        self._set_title(
+            ax, set_title, subplot_index, explicit=title_is_explicit
+        )  # was ax.set_title(set_title)
 
         # Set Colorbar
         if colorbar:
