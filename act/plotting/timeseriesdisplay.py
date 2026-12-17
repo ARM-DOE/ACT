@@ -109,9 +109,23 @@ class TimeSeriesDisplay(Display):
         self._apply_stacking()
 
     def _apply_stacking(self):
-        """Removes the vertical gap between subplots when stacked=True."""
-        if getattr(self, '_stacked', False) and self.fig is not None:
-            self.fig.subplots_adjust(hspace=0)
+        """
+        Removes the vertical gap between subplots when stacked=True and hides
+        the x ticks and tick labels on every row except the bottom one.
+        """
+        if not getattr(self, '_stacked', False) or self.fig is None:
+            return
+
+        self.fig.subplots_adjust(hspace=0)
+
+        if self.axes is None:
+            return
+        for idx in np.ndindex(self.axes.shape):
+            ax = self.axes[idx]
+            # Top edge touches the panel above, so never draw ticks there
+            ax.tick_params(axis='x', which='both', top=False, labeltop=False)
+            if not self._is_bottom_row(idx):
+                ax.tick_params(axis='x', which='both', bottom=False, labelbottom=False)
 
     def _set_title(self, ax, title, subplot_index, explicit=False):
         """
