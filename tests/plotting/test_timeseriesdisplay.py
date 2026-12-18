@@ -1,6 +1,8 @@
 from datetime import datetime
 
 import matplotlib
+import matplotlib.dates as mdates
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -13,6 +15,27 @@ from act.tests import sample_files
 from act.utils.data_utils import accumulate_precip
 
 matplotlib.use('Agg')
+
+
+def _stacked_display(**kwargs):
+    """Three stacked panels with a shared time axis using the example data."""
+    met = act.io.arm.read_arm_netcdf(sample_files.EXAMPLE_MET1)
+    ceil = act.io.arm.read_arm_netcdf(sample_files.EXAMPLE_CEIL1)
+    display = TimeSeriesDisplay(
+        {'met': met, 'ceil': ceil},
+        subplot_shape=(3,),
+        figsize=(10, 9),
+        sharex=True,
+        **kwargs,
+    )
+    display.plot(
+        'backscatter', dsname='ceil', subplot_index=(0,), cmap='turbo', set_title='Backscatter'
+    )
+    display.plot('temp_mean', dsname='met', subplot_index=(1,), set_title='Temperature')
+    display.plot('rh_mean', dsname='met', subplot_index=(2,), set_title='Relative Humidity')
+    met.close()
+    ceil.close()
+    return display
 
 
 @pytest.mark.mpl_image_compare(tolerance=10)
@@ -894,3 +917,205 @@ def test_wind_quiver_plot_daynight_and_custom_title():
     ax.xaxis.set_tick_params(labelsize=6)
     tsd.fig.tight_layout()
     return tsd.fig
+
+
+@pytest.mark.mpl_image_compare(tolerance=10)
+def test_sharex_plot():
+    display = _stacked_display()
+    try:
+        return display.fig
+    finally:
+        matplotlib.pyplot.close(display.fig)
+
+
+@pytest.mark.mpl_image_compare(tolerance=10)
+def test_sharex_stacked_plot():
+    display = _stacked_display(stacked=True)
+    try:
+        return display.fig
+    finally:
+        matplotlib.pyplot.close(display.fig)
+
+
+@pytest.mark.mpl_image_compare(tolerance=10)
+def test_sharex_stacked_titles_all_inside_plot():
+    display = _stacked_display(stacked=True, stacked_titles='all_inside')
+    try:
+        return display.fig
+    finally:
+        matplotlib.pyplot.close(display.fig)
+
+
+@pytest.mark.mpl_image_compare(tolerance=10)
+def test_sharex_stacked_titles_none_plot():
+    display = _stacked_display(stacked=True, stacked_titles='none')
+    try:
+        return display.fig
+    finally:
+        matplotlib.pyplot.close(display.fig)
+
+
+@pytest.mark.mpl_image_compare(tolerance=20)
+def test_stacked_timezone_axis_plot():
+    display = _stacked_display(stacked=True, stacked_titles='all_inside')
+    display.add_timezone_axis('America/Chicago')
+    display.fig.subplots_adjust(bottom=0.12)
+    display._apply_stacking()
+    try:
+        return display.fig
+    finally:
+        matplotlib.pyplot.close(display.fig)
+
+
+@pytest.mark.mpl_image_compare(tolerance=20)
+def test_single_plot_timezone_axis():
+    ds = act.io.arm.read_arm_netcdf(sample_files.EXAMPLE_MET1)
+    display = TimeSeriesDisplay(ds, figsize=(10, 4))
+    display.plot('temp_mean')
+    display.add_timezone_axis('America/Chicago')
+    display.fig.subplots_adjust(bottom=0.25)
+    ds.close()
+    try:
+        return display.fig
+    finally:
+        matplotlib.pyplot.close(display.fig)
+
+
+def test_sharex_links_axes():
+    display = _stacked_display()
+    axes = display.axes
+    assert axes[0].get_shared_x_axes().joined(axes[0], axes[1])
+    assert axes[1].get_shared_x_axes().joined(axes[1], axes[2])
+
+    # Same limits everywhere, and x label only on the bottom row
+    assert axes[0].get_xlim() == axes[1].get_xlim() == axes[2].get_xlim()
+    assert axes[0].get_xlabel() == ''
+    assert axes[1].get_xlabel() == ''
+    assert axes[2].get_xlabel() == 'Time [UTC]'
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_sharex_set_xrng_applies_to_all():
+    display = _stacked_display()
+    xlim = display.axes[0].get_xlim()
+    new = [xlim[0] + (xlim[1] - xlim[0]) * 0.25, xlim[0] + (xlim[1] - xlim[0]) * 0.5]
+    display.axes[1].set_xlim(new)
+    for ax in display.axes:
+        assert ax.get_xlim() == pytest.approx(new)
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_stacked_spacing_and_default_titles():
+    display = _stacked_display(stacked=True)
+    assert display.fig.subplotpars.hspace == 0
+
+    # Default 'inside': top row keeps a real title, lower rows use in-axes labels
+    assert display.axes[0].get_title() == 'Backscatter'
+    for ax, text in zip(display.axes[1:], ['Temperature', 'Relative Humidity']):
+        assert ax.get_title() == ''
+        assert ax._act_panel_label.get_text() == text
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_unstacked_keeps_normal_titles():
+    display = _stacked_display()
+    assert display.fig.subplotpars.hspace != 0
+    assert [ax.get_title() for ax in display.axes] == [
+        'Backscatter',
+        'Temperature',
+        'Relative Humidity',
+    ]
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_stacked_titles_all_inside():
+    display = _stacked_display(stacked=True, stacked_titles='all_inside')
+    expected = ['Backscatter', 'Temperature', 'Relative Humidity']
+    for ax, text in zip(display.axes, expected):
+        assert ax.get_title() == ''
+        assert ax._act_panel_label.get_text() == text
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_stacked_titles_none():
+    display = _stacked_display(stacked=True, stacked_titles='none')
+    assert display.axes[0].get_title() == 'Backscatter'
+    for ax in display.axes[1:]:
+        assert ax.get_title() == ''
+        assert getattr(ax, '_act_panel_label', None) is None
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_stacked_label_replaced_on_repeat_plot():
+    display = _stacked_display(stacked=True)
+    ax = display.axes[1]
+    n_before = len(ax.texts)
+    display.plot('temp_std', dsname='met', subplot_index=(1,), set_title='Temp Std Dev')
+    assert len(ax.texts) == n_before
+    assert ax._act_panel_label.get_text() == 'Temp Std Dev'
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_stacked_requires_sharex():
+    ds = act.io.arm.read_arm_netcdf(sample_files.EXAMPLE_MET1)
+    with pytest.warns(RuntimeWarning, match='stacked'):
+        display = TimeSeriesDisplay(ds, subplot_shape=(2,), stacked=True)
+    assert display._stacked is False
+    ds.close()
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_add_timezone_axis_bottom_row_only():
+    display = _stacked_display(stacked=True)
+    display.add_timezone_axis('America/Chicago')
+
+    assert getattr(display.axes[2], '_act_tz_axis', None) is not None
+    assert getattr(display.axes[0], '_act_tz_axis', None) is None
+    assert getattr(display.axes[1], '_act_tz_axis', None) is None
+    assert display.axes[2]._act_tz_axis.get_xlabel() == 'Time [America/Chicago]'
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_add_timezone_axis_converts_time():
+    display = _stacked_display(stacked=True)
+    display.add_timezone_axis('America/Chicago', fmt='%H:%M')
+
+    formatter = display.axes[2]._act_tz_axis.xaxis.get_major_formatter()
+    utc_midnight = mdates.date2num(np.datetime64('2019-01-01T00:00:00'))
+    # Chicago is UTC-6 in January
+    assert formatter(utc_midnight) == '18:00'
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_add_timezone_axis_fixed_offset_and_label():
+    display = _stacked_display(stacked=True)
+    display.add_timezone_axis(-6, fmt='%H:%M')
+    secax = display.axes[2]._act_tz_axis
+    assert secax.get_xlabel() == 'Time [UTC-6]'
+
+    display.add_timezone_axis(-6, label='Local Standard Time')
+    assert display.axes[2]._act_tz_axis.get_xlabel() == 'Local Standard Time'
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_add_timezone_axis_replaces_previous():
+    ds = act.io.arm.read_arm_netcdf(sample_files.EXAMPLE_MET1)
+    display = TimeSeriesDisplay(ds)
+    display.plot('temp_mean')
+    ax = display.axes[0]
+    display.add_timezone_axis('America/Chicago')
+    n_children = len(ax.child_axes)
+    display.add_timezone_axis('Europe/Paris')
+    assert len(ax.child_axes) == n_children
+    assert ax._act_tz_axis.get_xlabel() == 'Time [Europe/Paris]'
+    ds.close()
+    matplotlib.pyplot.close(display.fig)
+
+
+def test_add_timezone_axis_requires_axes():
+    ds = act.io.arm.read_arm_netcdf(sample_files.EXAMPLE_MET1)
+    display = TimeSeriesDisplay(ds)
+    display.axes = None
+    with pytest.raises(RuntimeError):
+        display.add_timezone_axis('America/Chicago')
+    ds.close()
