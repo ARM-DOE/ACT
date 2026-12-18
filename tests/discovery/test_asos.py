@@ -1,3 +1,4 @@
+import functools
 from datetime import datetime
 
 import numpy as np
@@ -6,6 +7,20 @@ import pytest
 import act
 
 
+def skip_on_connection_reset(func):
+    """Skip the test if the server resets the connection."""
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except ConnectionResetError as e:
+            pytest.skip(f'ASOS server reset the connection: {e!r}')
+
+    return wrapper
+
+
+@skip_on_connection_reset
 def test_get_ord():
     time_window = [datetime(2020, 2, 4, 2, 0), datetime(2020, 2, 12, 10, 0)]
     my_asoses = act.discovery.get_asos_data(time_window, station='ORD', regions='IL')
@@ -18,6 +33,7 @@ def test_get_ord():
     )
 
 
+@skip_on_connection_reset
 def test_get_latlon():
     expected = ['MDW', 'IGQ', 'ORD', '06C', 'PWK', 'LOT', 'GYY']
 
@@ -38,6 +54,7 @@ def test_get_latlon():
     assert sorted(my_asoses) == sorted(expected)
 
 
+@skip_on_connection_reset
 def test_get_region_by_name():
     time_window = [
         datetime(2020, 2, 4, 2, 0),
@@ -57,6 +74,7 @@ def test_get_region_by_name():
     assert "time" in my_asoses["MDW"].coords
 
 
+@skip_on_connection_reset
 def test_asos_temperature_conversion():
     time_window = [
         datetime(2020, 2, 4, 2, 0),
@@ -77,6 +95,7 @@ def test_asos_temperature_conversion():
     )
 
 
+@skip_on_connection_reset
 def test_asos_dewpoint_conversion():
     time_window = [
         datetime(2020, 2, 4, 2, 0),
@@ -97,6 +116,7 @@ def test_asos_dewpoint_conversion():
     )
 
 
+@skip_on_connection_reset
 def test_asos_wind_speed_conversion():
     time_window = [
         datetime(2020, 2, 4, 2, 0),
