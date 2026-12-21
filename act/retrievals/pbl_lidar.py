@@ -249,6 +249,7 @@ def calculate_wavelet_pbl(
     var_name='wind_speed',
     range_name='height',
     scale=60.0,
+    time_average='5min',
     continuity_window=2,
     min_height=100,
     max_height=None,
@@ -281,6 +282,8 @@ def calculate_wavelet_pbl(
     scale : float
         Approximate spatial scale, in the same units as range_name, over which
         the Haar wavelet decomposition is performed. This sets the decomposition level.
+    time_average : str
+        Time averaging interval for the backscatter profile before fitting.
     continuity_window : int
         Number of neighboring time steps on each side of a given time to
         average over when checking for, and smoothing out, discontinuous PBL
@@ -315,7 +318,11 @@ def calculate_wavelet_pbl(
     if not PYWAVELETS_AVAILABLE:
         raise ImportError('PyWavelets needs to be installed to use this feature.')
 
-    ds = ds.resample(time='5min').mean()
+    if time_average is not None:
+        ds = ds.resample(time=time_average).mean()
+    else:
+        ds = ds.copy()
+
     range_resolution = ds[range_name].values[1] - ds[range_name].values[0]
     level = int(np.log2(int(scale / range_resolution) - 1))
 
